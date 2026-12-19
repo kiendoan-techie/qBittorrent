@@ -69,6 +69,16 @@ namespace BitTorrent
         Overwrite
     };
 
+    // Set by SessionImpl for torrents in a category that has its own
+    // active-downloads limit; such torrents are queued by qBittorrent itself
+    // instead of libtorrent's auto-manager, so they don't use global slots.
+    enum class CategoryQueueState
+    {
+        None,
+        Active,
+        Held
+    };
+
     enum class MoveStorageContext
     {
         AdjustCurrentLocation,
@@ -273,6 +283,8 @@ namespace BitTorrent
         void handleStateUpdate(const lt::torrent_status &nativeStatus);
         void handleQueueingModeChanged();
         void handleCategoryOptionsChanged();
+        CategoryQueueState categoryQueueState() const;
+        void setCategoryQueueState(CategoryQueueState state);
         void handleAppendExtensionToggled();
         void handleUnwantedFolderToggled();
         void requestResumeData(lt::resume_data_flags_t flags = {});
@@ -311,6 +323,8 @@ namespace BitTorrent
         bool isMoveInProgress() const;
 
         void setAutoManaged(bool enable);
+        bool canApplyCategoryQueueState() const;
+        void applyCategoryQueueState();
 
         Path makeActualPath(int index, const Path &path) const;
         Path makeUserPath(const Path &path) const;
@@ -376,6 +390,7 @@ namespace BitTorrent
         int m_inactiveSeedingTimeLimit = 0;
         ShareLimitAction m_shareLimitAction = ShareLimitAction::Default;
         TorrentOperatingMode m_operatingMode = TorrentOperatingMode::AutoManaged;
+        CategoryQueueState m_categoryQueueState = CategoryQueueState::None;
         TorrentContentLayout m_contentLayout = TorrentContentLayout::Original;
         bool m_hasFinishedStatus = false;
         bool m_hasMissingFiles = false;

@@ -572,6 +572,7 @@ namespace BitTorrent
         void dispatchTorrentAlert(const lt::torrent_alert *alert);
         void handleAddTorrentAlert(const lt::add_torrent_alert *alert);
         void handleStateUpdateAlert(const lt::state_update_alert *alert);
+        void enforceCategoryQueueLimits();
         void handleMetadataReceivedAlert(const lt::metadata_received_alert *alert);
         void handleFileErrorAlert(const lt::file_error_alert *alert);
         void handleTorrentRemovedAlert(const lt::torrent_removed_alert *alert);
@@ -790,6 +791,16 @@ namespace BitTorrent
 
         bool m_torrentsQueueChanged = false;
         bool m_needSaveTorrentsQueue = false;
+
+        // Per-torrent bookkeeping for categories with their own active-downloads limit
+        struct CategoryQueueInfo
+        {
+            qint64 activeSince = -1;   // ms on m_categoryQueueClock when it got a slot, -1 = has none
+            qint64 lastDownload = -1;  // ms when it last received payload
+            qint64 rotatedAt = 0;      // ms when it last lost its slot for being idle; 0 = never
+        };
+        QHash<TorrentID, CategoryQueueInfo> m_categoryQueueInfo;
+        QElapsedTimer m_categoryQueueClock;
         bool m_refreshEnqueued = false;
         QTimer *m_seedingLimitTimer = nullptr;
         QTimer *m_resumeDataTimer = nullptr;

@@ -588,10 +588,69 @@ Path TorrentImpl::actualStorageLocation() const
 
 void TorrentImpl::setAutoManaged(const bool enable)
 {
+    if (enable && (m_categoryQueueState != CategoryQueueState::None))
+    {
+        applyCategoryQueueState();
+        return;
+    }
+
     if (enable)
         m_nativeHandle.set_flags(lt::torrent_flags::auto_managed);
     else
         m_nativeHandle.unset_flags(lt::torrent_flags::auto_managed);
+}
+
+CategoryQueueState TorrentImpl::categoryQueueState() const
+{
+    return m_categoryQueueState;
+}
+
+bool TorrentImpl::canApplyCategoryQueueState() const
+{
+    return !m_isStopped
+            && (m_operatingMode == TorrentOperatingMode::AutoManaged)
+            && (m_maintenanceJob == MaintenanceJob::None)
+            && !m_hasMissingFiles
+            && !hasError();
+}
+
+void TorrentImpl::applyCategoryQueueState()
+{
+    if (!canApplyCategoryQueueState())
+        return;
+
+    switch (m_categoryQueueState)
+    {
+    case CategoryQueueState::None:
+        m_nativeHandle.set_flags(lt::torrent_flags::auto_managed);
+        break;
+    case CategoryQueueState::Active:
+        m_nativeHandle.unset_flags(lt::torrent_flags::auto_managed);
+        m_nativeHandle.resume();
+        break;
+    case CategoryQueueState::Held:
+        m_nativeHandle.unset_flags(lt::torrent_flags::auto_managed);
+        m_nativeHandle.pause();
+        break;
+    }
+}
+
+void TorrentImpl::setCategoryQueueState(const CategoryQueueState state)
+{
+    if (state == m_categoryQueueState)
+    {
+        // Re-apply if something else (reload, recheck, etc.) changed the native flags
+        if ((state == CategoryQueueState::None) || !canApplyCategoryQueueState())
+            return;
+
+        const bool autoManaged = static_cast<bool>(m_nativeStatus.flags & lt::torrent_flags::auto_managed);
+        const bool paused = static_cast<bool>(m_nativeStatus.flags & lt::torrent_flags::paused);
+        if (!autoManaged && (paused == (state == CategoryQueueState::Held)))
+            return;
+    }
+
+    m_categoryQueueState = state;
+    applyCategoryQueueState();
 }
 
 Path TorrentImpl::makeActualPath(int index, const Path &path) const
@@ -1089,6 +1148,9 @@ bool TorrentImpl::isQueued() const
 {
     if (!m_session->isQueueingSystemEnabled())
         return false;
+
+    if (!isStopped() && (m_categoryQueueState == CategoryQueueState::Held))
+        return true;
 
     // Torrent is Queued if it isn't in Stopped state but paused internally
     return (!isStopped()

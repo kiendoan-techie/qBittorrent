@@ -117,7 +117,10 @@ void TorrentCategoryDialog::editCategory(QWidget *parent, const QString &categor
     dialog->setCategoryOptions(Session::instance()->categoryOptions(categoryName));
     connect(dialog, &TorrentCategoryDialog::accepted, parent, [dialog, categoryName]()
     {
-        Session::instance()->editCategory(categoryName, dialog->categoryOptions());
+        BitTorrent::CategoryOptions options = dialog->categoryOptions();
+        // The dialog has no field for it, so keep the category's own active-downloads limit
+        options.maxActiveDownloads = Session::instance()->categoryOptions(categoryName).maxActiveDownloads;
+        Session::instance()->editCategory(categoryName, options);
     });
     dialog->open();
 }

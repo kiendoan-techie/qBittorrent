@@ -28,6 +28,8 @@
 
 #include "categoryoptions.h"
 
+#include <algorithm>
+
 #include <QJsonObject>
 #include <QJsonValue>
 
@@ -35,6 +37,7 @@
 
 const QString OPTION_SAVEPATH = u"save_path"_s;
 const QString OPTION_DOWNLOADPATH = u"download_path"_s;
+const QString OPTION_MAXACTIVEDOWNLOADS = u"max_active_downloads"_s;
 
 BitTorrent::CategoryOptions BitTorrent::CategoryOptions::fromJSON(const QJsonObject &jsonObj)
 {
@@ -46,6 +49,8 @@ BitTorrent::CategoryOptions BitTorrent::CategoryOptions::fromJSON(const QJsonObj
         options.downloadPath = {downloadPathValue.toBool(), {}};
     else if (downloadPathValue.isString())
         options.downloadPath = {true, Path(downloadPathValue.toString())};
+
+    options.maxActiveDownloads = std::max(-1, jsonObj.value(OPTION_MAXACTIVEDOWNLOADS).toInt(-1));
 
     return options;
 }
@@ -63,12 +68,14 @@ QJsonObject BitTorrent::CategoryOptions::toJSON() const
 
     return {
         {OPTION_SAVEPATH, savePath.data()},
-        {OPTION_DOWNLOADPATH, downloadPathValue}
+        {OPTION_DOWNLOADPATH, downloadPathValue},
+        {OPTION_MAXACTIVEDOWNLOADS, maxActiveDownloads}
     };
 }
 
 bool BitTorrent::operator==(const BitTorrent::CategoryOptions &left, const BitTorrent::CategoryOptions &right)
 {
     return ((left.savePath == right.savePath)
-            && (left.downloadPath == right.downloadPath));
+            && (left.downloadPath == right.downloadPath)
+            && (left.maxActiveDownloads == right.maxActiveDownloads));
 }

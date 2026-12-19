@@ -976,7 +976,9 @@ bool SessionImpl::editCategory(const QString &name, const CategoryOptions &optio
     if (options == currentOptions)
         return false;
 
-    if (isDisableAutoTMMWhenCategorySavePathChanged())
+    const bool pathsChanged = (options.savePath != currentOptions.savePath)
+            || (options.downloadPath != currentOptions.downloadPath);
+    if (pathsChanged && isDisableAutoTMMWhenCategorySavePathChanged())
     {
         // This should be done before changing the category options
         // to prevent the torrent from being moved at the new save path.
@@ -998,6 +1000,7 @@ bool SessionImpl::editCategory(const QString &name, const CategoryOptions &optio
     }
 
     emit categoryOptionsChanged(name);
+    enforceCategoryQueueLimits();
     return true;
 }
 
@@ -6358,6 +6361,8 @@ void SessionImpl::handleStateUpdateAlert(const lt::state_update_alert *alert)
         updatedTorrents.push_back(torrent);
     }
 
+    enforceCategoryQueueLimits();
+
     if (!updatedTorrents.isEmpty())
         emit torrentsUpdated(updatedTorrents);
 
@@ -6368,6 +6373,118 @@ void SessionImpl::handleStateUpdateAlert(const lt::state_update_alert *alert)
         m_refreshEnqueued = false;
     else
         enqueueRefresh();
+}
+
+void SessionImpl::enforceCategoryQueueLimits()
+{
+    // Torrents of a category with its own active-downloads limit are taken out of
+    // libtorrent's auto-management: the first N run, the rest are held. They neither use
+    // nor are blocked by the global active-downloads slots.
+    // A running one that gets no data for CATEGORY_QUEUE_IDLE_MS goes to the back of its
+    // category's queue (round-robin), so dead torrents don't keep the slots forever.
+    const qint64 CATEGORY_QUEUE_IDLE_MS = 3 * 60 * 1000;
+
+    if (!m_categoryQueueClock.isValid())
+        m_categoryQueueClock.start();
+    // +1 keeps "now" above 0, which CategoryQueueInfo uses as "never rotated"
+    const qint64 now = m_categoryQueueClock.elapsed() + 1;
+
+    QHash<QString, QList<TorrentImpl *>> candidatesByCategory;
+    QHash<QString, int> forcedByCategory;
+    QSet<TorrentID> seen;
+
+    for (TorrentImpl *const torrent : asConst(m_torrents))
+    {
+        const QString category = torrent->category();
+        const int limit = (isQueueingSystemEnabled() && !category.isEmpty())
+                ? categoryOptions(category).maxActiveDownloads : -1;
+
+        if ((limit < 0) || torrent->isFinished() || torrent->hasError() || torrent->hasMissingFiles()
+                || torrent->isStopped())
+        {
+            torrent->setCategoryQueueState(CategoryQueueState::None);
+            continue;
+        }
+
+        if (torrent->isForced())
+        {
+            // Forced torrents keep running regardless, but they take up the category's slots
+            torrent->setCategoryQueueState(CategoryQueueState::None);
+            ++forcedByCategory[category];
+            continue;
+        }
+
+        candidatesByCategory[category].append(torrent);
+        seen.insert(torrent->id());
+    }
+
+    // Forget torrents that left the managed set
+    for (auto it = m_categoryQueueInfo.begin(); it != m_categoryQueueInfo.end();)
+    {
+        if (seen.contains(it.key()))
+            ++it;
+        else
+            it = m_categoryQueueInfo.erase(it);
+    }
+
+    for (auto it = candidatesByCategory.begin(); it != candidatesByCategory.end(); ++it)
+    {
+        QList<TorrentImpl *> &torrents = it.value();
+        const int limit = categoryOptions(it.key()).maxActiveDownloads;
+        const qsizetype freeSlots = std::max(0, limit - forcedByCategory.value(it.key()));
+
+        for (TorrentImpl *const torrent : asConst(torrents))
+        {
+            CategoryQueueInfo &info = m_categoryQueueInfo[torrent->id()];
+            if (torrent->categoryQueueState() != CategoryQueueState::Active)
+            {
+                info.activeSince = -1;
+                continue;
+            }
+
+            if (info.activeSince < 0)
+                info.activeSince = now;
+            if ((torrent->downloadPayloadRate() > 0) || torrent->isChecking())
+                info.lastDownload = now;
+
+            // Only give up the slot when someone is waiting for it
+            const qint64 idleSince = std::max(info.activeSince, info.lastDownload);
+            if ((torrents.size() > freeSlots) && ((now - idleSince) >= CATEGORY_QUEUE_IDLE_MS))
+                info.rotatedAt = now;
+        }
+
+        // Never-rotated first, by queue position; then the ones rotated longest ago
+        std::sort(torrents.begin(), torrents.end(), [this](const TorrentImpl *left, const TorrentImpl *right)
+        {
+            const qint64 leftRotated = m_categoryQueueInfo.value(left->id()).rotatedAt;
+            const qint64 rightRotated = m_categoryQueueInfo.value(right->id()).rotatedAt;
+            if (leftRotated != rightRotated)
+                return leftRotated < rightRotated;
+
+            const int leftPos = left->queuePosition();
+            const int rightPos = right->queuePosition();
+            if ((leftPos < 0) != (rightPos < 0))
+                return rightPos < 0;
+            return leftPos < rightPos;
+        });
+
+        for (qsizetype i = 0; i < torrents.size(); ++i)
+        {
+            TorrentImpl *const torrent = torrents[i];
+            const bool active = (i < freeSlots);
+            CategoryQueueInfo &info = m_categoryQueueInfo[torrent->id()];
+            if (active && (torrent->categoryQueueState() != CategoryQueueState::Active))
+            {
+                info.activeSince = now;
+                info.lastDownload = -1;
+            }
+            else if (!active)
+            {
+                info.activeSince = -1;
+            }
+            torrent->setCategoryQueueState(active ? CategoryQueueState::Active : CategoryQueueState::Held);
+        }
+    }
 }
 
 void SessionImpl::handleSocks5Alert(const lt::socks5_alert *alert) const

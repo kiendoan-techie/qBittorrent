@@ -43,6 +43,8 @@ namespace BitTorrent
     {
         Path savePath;
         std::optional<DownloadPathOption> downloadPath;
+        // Active downloads allowed for this category, apart from the global limit; -1 = no own limit
+        int maxActiveDownloads = -1;
 
         static CategoryOptions fromJSON(const QJsonObject &jsonObj);
         QJsonObject toJSON() const;

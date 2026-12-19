@@ -1405,6 +1405,22 @@ void TorrentsController::setCategoryAction()
     });
 }
 
+namespace
+{
+    int parseMaxActiveDownloads(const StringMap &params, const int defaultValue)
+    {
+        const QString value = params.value(u"maxActiveDownloads"_s);
+        if (value.isEmpty())
+            return defaultValue;
+
+        bool ok = false;
+        const int limit = value.toInt(&ok);
+        if (!ok || (limit < -1))
+            throw APIError(APIErrorType::BadParams, TorrentsController::tr("maxActiveDownloads must be -1 or more"));
+        return limit;
+    }
+}
+
 void TorrentsController::createCategoryAction()
 {
     requireParams({u"category"_s});
@@ -1425,6 +1441,7 @@ void TorrentsController::createCategoryAction()
         const Path downloadPath {params()[u"downloadPath"_s]};
         categoryOptions.downloadPath = {useDownloadPath.value(), downloadPath};
     }
+    categoryOptions.maxActiveDownloads = parseMaxActiveDownloads(params(), -1);
 
     if (!BitTorrent::Session::instance()->addCategory(category, categoryOptions))
         throw APIError(APIErrorType::Conflict, tr("Unable to create category"));
@@ -1447,6 +1464,9 @@ void TorrentsController::editCategoryAction()
         const Path downloadPath {params()[u"downloadPath"_s]};
         categoryOptions.downloadPath = {useDownloadPath.value(), downloadPath};
     }
+    // Keep the current limit unless the request sets one
+    categoryOptions.maxActiveDownloads = parseMaxActiveDownloads(params()
+            , BitTorrent::Session::instance()->categoryOptions(category).maxActiveDownloads);
 
     if (!BitTorrent::Session::instance()->editCategory(category, categoryOptions))
         throw APIError(APIErrorType::Conflict, tr("Unable to edit category"));
